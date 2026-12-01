@@ -131,8 +131,32 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(calls[-1], ['/usr/bin/systemctl','is-active','--quiet','ssh.socket'])
         def inactive(args, **kwargs):
             if args[1] == 'is-active': raise subprocess.CalledProcessError(3, args)
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(PREPARE.PreparationError) as failure:
             PREPARE.prepare(run=inactive, exists=lambda _: True)
+        self.assertEqual(failure.exception.code, 14)
+
+    def test_desktop_approval_distinguishes_cancelled_prompt_and_failed_setup(self):
+        for code, message, offers_terminal in [(0, '', False), (126, 'cancelled', False),
+                                               (127, 'desktop administrator approval', True),
+                                               (10, 'installed', True), (11, 'could not start', True)]:
+            with self.subTest(code=code):
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], code))
+                note, offer = HELPER.prepare_in_desktop(run)
+                self.assertIn(message, note)
+                self.assertEqual(offer, offers_terminal)
+                self.assertEqual(run.call_args.args[0], ['/usr/bin/pkexec', '--disable-internal-agent', HELPER.PREPARE_SSH])
+                self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        timeout = mock.Mock(side_effect=subprocess.TimeoutExpired('pkexec', 420))
+        note, offer = HELPER.prepare_in_desktop(timeout)
+        self.assertIn('timed out', note)
+        self.assertFalse(offer)
+
+    def test_terminal_approval_runs_only_the_fixed_action(self):
+        for has_sudo, expected in [(True, ['/usr/bin/sudo', '--']), (False, ['/usr/bin/pkexec'])]:
+            with self.subTest(has_sudo=has_sudo), mock.patch.object(HELPER.os, 'access', return_value=has_sudo), \
+                    mock.patch.object(HELPER.subprocess, 'run') as run, mock.patch('builtins.input'), mock.patch('builtins.print'):
+                HELPER.prepare_in_terminal()
+                run.assert_called_once_with([*expected, HELPER.PREPARE_SSH], check=True)
 
     def test_setup_file_is_private_and_cannot_follow_links_or_write_special_files(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -154,7 +178,7 @@ class HelperTest(unittest.TestCase):
 
     def test_package_matches_reviewable_sources_and_has_no_install_time_ssh_action(self):
         package = BUILD.package()
-        self.assertEqual(package, (ROOT/'assets/telynd-setup_0.2.2_all.deb').read_bytes())
+        self.assertEqual(package, (ROOT/'assets/telynd-setup_0.2.3_all.deb').read_bytes())
         self.assertTrue(package.startswith(b'!<arch>\n'))
         offset = 8; members = {}
         while offset < len(package):
@@ -176,6 +200,74 @@ class HelperTest(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'linux' and os.environ.get('DISPLAY'), 'Linux desktop test needs Xvfb')
 class HelperDesktopTest(unittest.TestCase):
+    def test_missing_desktop_prompt_offers_terminal_and_checks_readiness_afterwards(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        original_mainloop = tk.Tk.mainloop
+        opened = mock.Mock()
+        observed = {}
+        running = False
+
+        def visit(window):
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            widgets = list(descendants(window))
+            buttons = {child.cget('text'): child for child in widgets if child.winfo_class() == 'TButton'}
+            enable = buttons['Enable SSH…']
+            terminal = buttons['Approve in Terminal…']
+            check = buttons['Check again']
+            copy = buttons['Copy setup card']
+
+            def request_approval():
+                if str(enable.cget('state')) != 'normal':
+                    window.after(50, request_approval)
+                    return
+                observed['starts_hidden'] = not terminal.winfo_ismapped()
+                enable.invoke()
+                window.after(50, request_terminal)
+
+            def request_terminal():
+                if not terminal.winfo_ismapped() or str(terminal.cget('state')) != 'normal':
+                    window.after(50, request_terminal)
+                    return
+                observed['still_needs_ssh'] = str(copy.cget('state')) == 'disabled'
+                terminal.invoke()
+                window.after(50, check_result)
+
+            def check_result():
+                nonlocal running
+                if not opened.called:
+                    window.after(50, check_result)
+                    return
+                observed['needs_check'] = str(copy.cget('state')) == 'disabled'
+                running = True
+                check.invoke()
+                window.after(50, collect)
+
+            def collect():
+                if str(copy.cget('state')) != 'normal':
+                    window.after(50, collect)
+                    return
+                observed['ready'] = enable.cget('text') == 'SSH is running' and not terminal.winfo_ismapped()
+                window.destroy()
+
+            window.after(50, request_approval)
+            window.after(5000, window.destroy)
+            original_mainloop(window)
+
+        with mock.patch.object(HELPER, 'addresses', return_value=['192.0.2.4']), \
+                mock.patch.object(HELPER, 'public_keys', return_value=[{'type': 'ssh-ed25519', 'key': 'synthetic'}]), \
+                mock.patch.object(HELPER, 'permission_status', return_value=([], False)), \
+                mock.patch.object(HELPER, 'command', side_effect=lambda _: 'active' if running else 'inactive'), \
+                mock.patch.object(HELPER, 'prepare_in_desktop', return_value=('Desktop approval unavailable.', True)), \
+                mock.patch.object(HELPER.subprocess, 'run', opened), \
+                mock.patch.object(messagebox, 'askokcancel', return_value=True), mock.patch.object(tk.Tk, 'mainloop', visit):
+            HELPER.main()
+        self.assertEqual(observed, dict(starts_hidden=True, still_needs_ssh=True, needs_check=True, ready=True))
+        opened.assert_called_once_with([HELPER.TERMINAL, '-e', '/usr/bin/python3', '-I', HELPER.TERMINAL_SCRIPT, HELPER.TERMINAL_MODE], check=True)
+
     def test_writable_home_blocks_copy_and_explicit_repair_restores_readiness(self):
         import tkinter as tk
         from tkinter import messagebox
