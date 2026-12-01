@@ -13,8 +13,60 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
+
+
+PREPARE_SSH = '/usr/lib/telynd-setup/prepare-ssh'
+TERMINAL = '/usr/bin/x-terminal-emulator'
+TERMINAL_SCRIPT = '/usr/lib/telynd-setup/telynd_setup.py'
+TERMINAL_MODE = '--approve-ssh-in-terminal'
+
+# The fixed SSH action reports its failed stage. Polkit reserves 126 and 127.
+PREPARATION_FAILURES = {
+    10: 'OpenSSH Server could not be installed.',
+    11: 'The OpenSSH service could not start.',
+    12: 'The OpenSSH configuration check failed.',
+    13: 'OpenSSH could not be enabled at startup.',
+    14: 'Telynd could not verify that OpenSSH is running.',
+    126: 'Administrator approval was cancelled. Choose Enable SSH to try again.',
+    127: 'Telynd could not get desktop administrator approval. Try approving in Terminal.',
+}
+
+
+def prepare_in_desktop(run=subprocess.run):
+    try:
+        result = run(['/usr/bin/pkexec', '--disable-internal-agent', PREPARE_SSH],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=420)
+    except subprocess.TimeoutExpired:
+        return 'SSH setup timed out. Wait a moment, then choose Check again.', False
+    except OSError:
+        return 'The desktop approval prompt could not start. Try approving in Terminal.', True
+    if result.returncode == 0:
+        return '', False
+    message = PREPARATION_FAILURES.get(result.returncode, 'SSH setup could not finish.')
+    return message, result.returncode != 126
+
+
+def terminal_approval_command():
+    if os.access('/usr/bin/sudo', os.X_OK):
+        return ['/usr/bin/sudo', '--', PREPARE_SSH]
+    return ['/usr/bin/pkexec', PREPARE_SSH]
+
+
+def prepare_in_terminal():
+    print('Telynd Setup will ask for administrator approval to install and enable OpenSSH.', flush=True)
+    try:
+        subprocess.run(terminal_approval_command(), check=True)
+    except (subprocess.CalledProcessError, OSError, KeyboardInterrupt):
+        print('\nSSH setup did not finish. Review the message above or ask this PC’s administrator.')
+    else:
+        print('\nSSH setup finished. Return to Telynd Setup and choose Check again.')
+    try:
+        input('Press Enter to close this window. ')
+    except (EOFError, KeyboardInterrupt):
+        pass
 
 
 @contextmanager
@@ -177,11 +229,16 @@ def make_card(username, hostname, candidates, keys, now=None):
 
 
 def main():
+    if platform.system() != 'Linux' or os.getuid() == 0:
+        raise SystemExit('Open Telynd Setup from the Linux desktop account you want to recover.')
+
+    if sys.argv[1:] == [TERMINAL_MODE]:
+        prepare_in_terminal()
+        return
+
     import tkinter as tk
     from tkinter import ttk, messagebox, filedialog
 
-    if platform.system() != 'Linux' or os.getuid() == 0:
-        raise SystemExit('Open Telynd Setup from the Linux desktop account you want to recover.')
     username = pwd.getpwuid(os.getuid()).pw_name
     root = tk.Tk()
     root.title('Telynd Setup')
@@ -194,11 +251,18 @@ def main():
     ttk.Label(frame, text=f'Computer: {socket.gethostname()}\nLinux account: {username}').pack(anchor='w', pady=(0, 18))
     status = tk.StringVar(value='Checking this PC…')
     ttk.Label(frame, textvariable=status, wraplength=560).pack(anchor='w', pady=(0, 16))
-    cached = {'addresses': [], 'keys': [], 'ready': False, 'busy': False, 'preparing': False, 'active': False, 'permission_issues': [], 'repairable': False}
+    preparation_note = tk.StringVar()
+    cached = {'addresses': [], 'keys': [], 'ready': False, 'busy': False, 'preparing': False, 'active': False, 'permission_issues': [], 'repairable': False, 'terminal_offer': False, 'terminal_opened': False}
     completed = queue.Queue()
 
     def buttons():
-        prepare_button.configure(text='SSH is running' if cached['active'] else 'Enable SSH…', state='disabled' if cached['busy'] or cached['active'] else 'normal')
+        waiting_for_terminal = cached['terminal_opened'] and not cached['terminal_offer']
+        prepare_button.configure(text='SSH is running' if cached['active'] else 'Enable SSH…', state='disabled' if cached['busy'] or cached['active'] or waiting_for_terminal else 'normal')
+        if cached['terminal_offer'] and not cached['active']:
+            terminal_button.grid()
+            terminal_button.configure(state='disabled' if cached['busy'] else 'normal')
+        else:
+            terminal_button.grid_remove()
         repair_button.configure(state='normal' if cached['repairable'] and not cached['busy'] else 'disabled')
         check_button.configure(state='disabled' if cached['busy'] else 'normal')
         for button in [copy_button, save_button]:
@@ -223,6 +287,9 @@ def main():
             issues, repairable = permission_status()
             def finish():
                 cached.update(addresses=candidates, keys=keys, active=active, permission_issues=issues, repairable=repairable, ready=active and bool(candidates) and bool(keys) and not issues, busy=False)
+                if active and cached['terminal_opened']:
+                    cached.update(terminal_opened=False, terminal_offer=False)
+                    preparation_note.set('')
                 if issues:
                     status.set(' '.join(issues) + (' Choose Fix folder permissions to review the repair.' if repairable else ''))
                 elif not active:
@@ -249,25 +316,49 @@ def main():
         refresh()
 
     def prepare():
-        if cached['busy']: return
+        if cached['busy'] or cached['active'] or (cached['terminal_opened'] and not cached['terminal_offer']): return
         if not messagebox.askokcancel('Enable SSH on this PC?', 'This installs OpenSSH Server if needed and enables its SSH service wherever this PC’s existing SSH configuration and firewall allow access. It does not change authentication policy, open router/firewall ports or authorise a Mac. You must have administrator permission.'):
             return
-        cached.update(busy=True, preparing=True)
+        cached.update(busy=True, preparing=True, terminal_offer=False, terminal_opened=False)
         buttons()
+        preparation_note.set('')
         status.set('Approve the system administrator prompt. Preparation may take a few minutes.')
         def worker():
-            try:
-                result = subprocess.run(['/usr/bin/pkexec', '/usr/lib/telynd-setup/prepare-ssh'], capture_output=True, text=True, timeout=360)
-                ok = result.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                ok = False
+            note, offer = prepare_in_desktop()
             def finish():
-                cached.update(busy=False, preparing=False)
+                cached.update(busy=False, preparing=False, terminal_offer=offer)
+                preparation_note.set(note)
                 refresh()
-                if not ok:
-                    messagebox.showinfo('Preparation did not complete', 'Approval was cancelled or SSH needs administrator attention. You can still connect through Google. Ask the administrator to enable OpenSSH; existing SSH authentication policy is preserved.')
             completed.put(finish)
         threading.Thread(target=worker, daemon=True).start()
+
+    def open_terminal():
+        if cached['busy'] or cached['active'] or not cached['terminal_offer']:
+            return
+        cached.update(terminal_opened=True, terminal_offer=False)
+        buttons()
+        preparation_note.set('Approve SSH setup in Terminal. When it finishes, choose Check again.')
+
+        def worker():
+            try:
+                # Some emulators hand the window off to a server and exit. Only
+                # a fresh SSH check can determine whether preparation succeeded.
+                subprocess.run([TERMINAL, '-e', '/usr/bin/python3', '-I', TERMINAL_SCRIPT, TERMINAL_MODE], check=True)
+            except (subprocess.CalledProcessError, OSError):
+                def failed():
+                    if not cached['terminal_opened']:
+                        return
+                    cached.update(terminal_opened=False, terminal_offer=True)
+                    cmd = ' '.join(terminal_approval_command())
+                    preparation_note.set(f'Could not open Terminal. Open it on this PC and run {cmd}, then choose Check again.')
+                    buttons()
+                completed.put(failed)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def check_again():
+        if cached['terminal_opened']:
+            cached['terminal_offer'] = True
+        refresh()
 
     def card():
         # copy/save refresh asynchronously before reaching this callback.
@@ -295,11 +386,16 @@ def main():
         except (ValueError, OSError) as error:
             messagebox.showinfo('Setup needs attention', str(error))
 
-    prepare_button = ttk.Button(frame, text='Enable SSH…', command=prepare)
-    prepare_button.pack(anchor='w', pady=(0, 8))
+    ssh_actions = ttk.Frame(frame)
+    ssh_actions.pack(anchor='w', pady=(0, 8))
+    prepare_button = ttk.Button(ssh_actions, text='Enable SSH…', command=prepare)
+    prepare_button.grid(row=0, column=0)
+    terminal_button = ttk.Button(ssh_actions, text='Approve in Terminal…', command=open_terminal)
+    terminal_button.grid(row=0, column=1, padx=(8, 0))
+    ttk.Label(frame, textvariable=preparation_note, wraplength=560).pack(anchor='w')
     repair_button = ttk.Button(frame, text='Fix folder permissions…', command=repair)
     repair_button.pack(anchor='w', pady=(0, 8))
-    check_button = ttk.Button(frame, text='Check again', command=refresh)
+    check_button = ttk.Button(frame, text='Check again', command=check_again)
     check_button.pack(anchor='w', pady=(0, 18))
     ttk.Separator(frame).pack(fill='x', pady=(0, 18))
     ttk.Label(frame, text='Bring the setup card back to your Mac', font=('', 12, 'bold')).pack(anchor='w', pady=(0, 10))

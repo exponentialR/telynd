@@ -6,19 +6,35 @@ import subprocess
 import sys
 
 
+class PreparationError(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
 def prepare(run=subprocess.run, exists=lambda name: Path(name).is_file()):
+    def step(code, message, args, timeout):
+        try:
+            run(args, check=True, timeout=timeout)
+        except (subprocess.SubprocessError, OSError) as error:
+            raise PreparationError(code, message) from error
+
     # Do not change authentication settings, keys, firewall rules or VPNs.
     if not exists('/usr/sbin/sshd'):
-        run(['/usr/bin/apt-get', '-y', '-o', 'Dpkg::Options::=--force-confold', 'install', 'openssh-server'], check=True, timeout=300)
+        step(10, 'Could not install OpenSSH Server.',
+             ['/usr/bin/apt-get', '-y', '-o', 'Dpkg::Options::=--force-confold', 'install', 'openssh-server'], 300)
     # systemd creates sshd's runtime directory and runs the packaged preflight.
-    run(['/usr/bin/systemctl', 'start', 'ssh.service'], check=True, timeout=30)
-    run(['/usr/sbin/sshd', '-t'], check=True, timeout=10)
-    run(['/usr/bin/systemctl', 'enable', 'ssh.service'], check=True, timeout=30)
+    step(11, 'Could not start the OpenSSH service.', ['/usr/bin/systemctl', 'start', 'ssh.service'], 30)
+    step(12, 'The OpenSSH configuration check failed.', ['/usr/sbin/sshd', '-t'], 10)
+    step(13, 'Could not enable OpenSSH at startup.', ['/usr/bin/systemctl', 'enable', 'ssh.service'], 30)
     # Ubuntu may retain a listening socket while its on-demand service is idle.
     try:
         run(['/usr/bin/systemctl', 'is-active', '--quiet', 'ssh.service'], check=True, timeout=10)
     except subprocess.CalledProcessError:
-        run(['/usr/bin/systemctl', 'is-active', '--quiet', 'ssh.socket'], check=True, timeout=10)
+        step(14, 'Neither the OpenSSH service nor its socket is active.',
+             ['/usr/bin/systemctl', 'is-active', '--quiet', 'ssh.socket'], 10)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        raise PreparationError(14, 'Could not check whether OpenSSH is active.') from error
 
 
 def main():
@@ -29,8 +45,9 @@ def main():
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LANG='C', DEBIAN_FRONTEND='noninteractive')
     try:
         prepare()
-    except (subprocess.SubprocessError, OSError) as error:
-        raise SystemExit('SSH preparation did not complete. Existing policy was preserved; ask the administrator to check the SSH installation.') from error
+    except PreparationError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(error.code) from None
 
 
 if __name__ == '__main__':

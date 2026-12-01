@@ -73,7 +73,7 @@ struct PairingSetupView: View {
                         Text("A bare https:// link cannot run in Terminal. Use the browser link in a browser, or the install command here in Terminal.")
                     }.font(.callout).foregroundStyle(.secondary).padding(.top, 8)
                 }
-                Text("In the helper, choose Enable SSH if offered and approve it. Then choose Copy setup card: the helper collects the login name and addresses for you.").font(.callout).foregroundStyle(.secondary)
+                Text("In Telynd Setup, choose Enable SSH if offered. If the desktop approval prompt is unavailable, choose Approve in Terminal, then Check again. Once ready, choose Copy setup card.").font(.callout).foregroundStyle(.secondary)
                 Text("Ubuntu/Debian preview from Telynd’s public GitHub repository. Keep the helper open until you paste its card on this Mac.").font(.caption).foregroundStyle(.secondary)
                 Button("Continue to paste setup card") { showingImport = true }.buttonStyle(ConnectButton())
             }
