@@ -14,7 +14,7 @@ RESOURCES = {
     **{name: f'scripts/{name}' for name in ['macos-recovery.sh', 'windows-recovery.ps1', 'WindowsServicePolicy.cs', 'authorise-remote.sh', 'remote-check.sh', 'setup-remote.sh', 'uninstall-remote.sh', 'setup-mac.command', 'launch-host.command', 'ssh-policy.sh']},
     **{name: f'assets/branding/{name}' for name in ['Telynd.icns', 'telynd-logo-v2.png', 'telynd-logo-dark.png']},
     'chrome-setup.html': 'assets/chrome-setup.html',
-    'telynd-setup_0.2.2_all.deb': 'assets/telynd-setup_0.2.2_all.deb',
+    'telynd-setup_0.2.3_all.deb': 'assets/telynd-setup_0.2.3_all.deb',
     'SwiftTerm-LICENSE.txt': 'assets/third-party/SwiftTerm/LICENSE',
     'SwiftTerm_SwiftTerm.bundle/Shaders.metal': 'assets/third-party/SwiftTerm/Shaders.metal',
 }

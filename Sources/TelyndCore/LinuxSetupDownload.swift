@@ -4,9 +4,9 @@ import CryptoKit
 /// The public preview download is pinned to the exact bundled helper, not a
 /// mutable branch or "latest" asset. Update this pin after committing a new deb.
 public enum LinuxSetupDownload {
-    public static let filename = "telynd-setup_0.2.2_all.deb"
-    public static let revision = "5eccc834f7092b2b87aad4194987de8aa207bd6d"
-    private static let digest = "6264d354f2cdb6f94bf38abcf59b530251118ed86199e74b6c2f1186463b179c"
+    public static let filename = "telynd-setup_0.2.3_all.deb"
+    public static let revision = "f02dbb3b64aeb8c817aae090141fac4a5bd8caeb"
+    private static let digest = "928901b67986e897d1cab668e87d88c3bd5e1268dce5f7ad573784ce31cdb3d0"
     public static var url: URL {
         URL(string: "https://raw.githubusercontent.com/exponentialR/telynd/\(revision)/assets/\(filename)")!
     }

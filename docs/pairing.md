@@ -30,7 +30,12 @@ supplies the connection details, and the Mac checks for a matching route.
    change files. Shared users may lose write access to those paths. Unexpected
    owners, symlinks, hard links and special files require administrator review.
    If the helper offers **Enable SSH…**, choose it and
-   approve the administrator prompt. It installs OpenSSH Server if needed and
+   approve the administrator prompt. If the desktop prompt is unavailable,
+   choose **Approve in Terminal…**. Telynd Setup opens a terminal on this PC
+   and runs the SSH setup action there. Respond to the administrator prompt,
+   then return to the helper and choose **Check again**. The terminal keeps
+   any error visible for you or your administrator to review.
+   The action installs OpenSSH Server if needed and
    starts/enables its service. Existing authentication and firewall settings
    govern where it accepts connections. It does not change password-login
    policy, VPN configuration or authorised keys, or open firewall/router ports.
